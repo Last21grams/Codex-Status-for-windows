@@ -20,8 +20,22 @@ public static class CodexWidgetMemory {
     public static extern bool EmptyWorkingSet(IntPtr process);
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left, Top, Right, Bottom; }
+    private delegate bool WindowCallback(IntPtr window, IntPtr parameter);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
-    public static extern IntPtr FindWindow(string className, string title);
+    private static extern int GetWindowText(IntPtr window, System.Text.StringBuilder title, int capacity);
+    public static IntPtr FindWidgetWindow(string title) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((window, parameter) => {
+            var text = new System.Text.StringBuilder(512);
+            GetWindowText(window, text, text.Capacity);
+            if (text.ToString() != title) return true;
+            found = window;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
     [DllImport("user32.dll")]
     public static extern bool ShowWindowAsync(IntPtr window, int command);
     [DllImport("user32.dll")]
@@ -30,17 +44,40 @@ public static class CodexWidgetMemory {
     public static extern bool SystemParametersInfo(uint action, uint param, out RECT rect, uint flags);
     [DllImport("user32.dll")]
     public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
-    public static void RestoreExisting() {
-        IntPtr window = FindWindow(null, "Codex Status");
-        if (window == IntPtr.Zero) return;
-        RECT area, rect;
-        ShowWindowAsync(window, 9);
-        if (SystemParametersInfo(0x30, 0, out area, 0) && GetWindowRect(window, out rect)) {
-            SetWindowPos(window, new IntPtr(-1),
-                Math.Max(area.Left, area.Right - (rect.Right - rect.Left) - 18),
-                Math.Max(area.Top, area.Bottom - (rect.Bottom - rect.Top) - 18),
-                0, 0, 0x4000 | 0x0040 | 0x0001);
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll", SetLastError=true)]
+    public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+    // 0: no window yet; 1: restored; 2: stopped an unresponsive widget.
+    public static int RestoreExisting() {
+        IntPtr window = FindWidgetWindow("Codex Status");
+        if (window == IntPtr.Zero) return 0;
+        IntPtr result;
+        // Probe before moving the window: restoring a suspended window can
+        // itself wait for its UI thread, defeating the recovery timeout.
+        if (SendMessageTimeout(window, 0, IntPtr.Zero, IntPtr.Zero, 0x0002, 2000, out result) != IntPtr.Zero) {
+            RECT area, rect;
+            ShowWindowAsync(window, 9);
+            if (SystemParametersInfo(0x30, 0, out area, 0) && GetWindowRect(window, out rect)) {
+                SetWindowPos(window, new IntPtr(-1),
+                    Math.Max(area.Left, area.Right - (rect.Right - rect.Left) - 18),
+                    Math.Max(area.Top, area.Bottom - (rect.Bottom - rect.Top) - 18),
+                    0, 0, 0x4000 | 0x0040 | 0x0001);
+            }
+            return 1;
         }
+        uint processId;
+        GetWindowThreadProcessId(window, out processId);
+        // Only restart the PowerShell process that owns this widget window.
+        // All widget data reads are read-only, so a busy refresh can be retried.
+        try {
+            using (var process = System.Diagnostics.Process.GetProcessById((int)processId)) {
+                if (process.Id == System.Diagnostics.Process.GetCurrentProcess().Id ||
+                    (process.ProcessName != "powershell" && process.ProcessName != "pwsh")) return 0;
+                process.Kill();
+                return process.WaitForExit(3000) ? 2 : 0;
+            }
+        } catch { return 0; }
     }
 }
 '@
@@ -54,11 +91,18 @@ if (!$Probe) {
     $createdNew = $false
     $instanceMutex = [Threading.Mutex]::new($true, 'Local\CodexStatusWidget_9C9A89F2', [ref]$createdNew)
     if (!$createdNew) {
-        [CodexWidgetMemory]::RestoreExisting()
-        [void]$wakeEvent.Set()
-        $wakeEvent.Dispose()
-        $instanceMutex.Dispose()
-        exit 0
+        $recovered = [CodexWidgetMemory]::RestoreExisting() -eq 2
+        $ownsMutex = $false
+        if ($recovered) {
+            try { $ownsMutex = $instanceMutex.WaitOne(3000) }
+            catch [Threading.AbandonedMutexException] { $ownsMutex = $true }
+        }
+        if (!$ownsMutex) {
+            [void]$wakeEvent.Set()
+            $wakeEvent.Dispose()
+            $instanceMutex.Dispose()
+            exit 0
+        }
     }
 }
 
@@ -196,6 +240,8 @@ function Get-RecentSessionFiles {
 
 function Get-ReviewReason([string]$text, [bool]$isPlanMode = $false) {
     if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+    # Fenced examples can quote instructions without asking the user to act.
+    $text = $text -replace '(?ms)^ {0,3}(?<fence>(?<mark>[`~])\k<mark>{2,})[^\r\n]*\r?\n.*?^ {0,3}\k<fence>\k<mark>*[ \t]*\r?$', "`n"
     # Match an actual proposal block, not an explanatory sentence that merely
     # mentions the literal tag name.
     if ($text -match '(?s)<proposed_plan>.+?</proposed_plan>') { return 'plan_review' }
@@ -205,7 +251,9 @@ function Get-ReviewReason([string]$text, [bool]$isPlanMode = $false) {
     # A word such as “方案”, “选择”, or “计划” in an ordinary answer is not a
     # request for the user to act.  Only recognise an imperative, a direct
     # yes/no prompt, or an explicit wait-for-confirmation phrase.
-    if ($tail -match '\u8BF7\s*(\u9009\u62E9|\u786E\u8BA4|\u544A\u8BC9\u6211|\u56DE\u590D)|\u662F\u5426\s*(\u540C\u610F|\u5141\u8BB8|\u7EE7\u7EED|\u786E\u8BA4)|\u7B49\u5F85.*\u786E\u8BA4|\u5F85.*\u786E\u8BA4|\u9700\u8981\u60A8.*\u786E\u8BA4|\u8BF7\u6307\u793A|\u8BF7\u51B3\u5B9A|\u8BF7\u9009\u5B9A|\b(please\s+)?(choose|confirm|approve|proceed)\b|\bwhich\s+(option|approach)\b') { return 'explicit_choice' }
+    if ($tail -match '\u8BF7\s*(\u9009\u62E9|\u786E\u8BA4|\u544A\u8BC9\u6211|\u56DE\u590D)|\u662F\u5426\s*(\u540C\u610F|\u5141\u8BB8|\u7EE7\u7EED|\u786E\u8BA4)|\u9700\u8981\u60A8.*\u786E\u8BA4|\u8BF7\u6307\u793A|\u8BF7\u51B3\u5B9A|\u8BF7\u9009\u5B9A|\b(please\s+)?(choose|confirm|approve|proceed)\b|\bwhich\s+(option|approach)\b') { return 'explicit_choice' }
+    # A quoted pending label is not a request to the current user.
+    if ($tail -match '(?:^|[\r\n\u3002\uFF01\uFF1F])\s*(?:\u7B49\u5F85|\u5F85(?:\u60A8|\u4F60|\u7528\u6237))[^\r\n\u3002\uFF01\uFF1F]{0,32}\u786E\u8BA4') { return 'explicit_choice' }
     if ($isPlanMode -and $tail -match '(\u5982\u4F55|\u600E\u4E48).{0,12}\u4FEE\u6539|\u4FEE\u6539.{0,12}(\u5982\u4F55|\u600E\u4E48)|\u65B9\u6848.{0,16}(\u8BF7\u786E\u8BA4|\u5F85\u786E\u8BA4|\u7B49\u5F85|\u662F\u5426)|\u8BA1\u5212.{0,16}(\u8BF7\u786E\u8BA4|\u5F85\u786E\u8BA4|\u7B49\u5F85|\u662F\u5426)|how\s+.*modify|choose\s+how|plan\s+.*(confirm|wait)') { return 'plan_mode_waiting' }
     return $null
 }

@@ -81,6 +81,38 @@ try {
     Assert-State 'action' 'UTF8 without BOM preserves Chinese review request'
     Remove-Item (Join-Path $root '*.jsonl')
 
+    $t1example = 'turn-fenced-example'
+    $example = @'
+Example prompt:
+```text
+Please confirm the assumptions in this example.
+```
+The draft is complete.
+'@
+    Write-EventFile '01-fenced-example' @(
+        (Event (Ts 0) 'turn_context' ([ordered]@{turn_id=$t1example})),
+        (Message $t1example 'assistant' 'final_answer' $example (Ts 1)),
+        (Event (Ts 2) 'event_msg' ([ordered]@{type='task_complete';turn_id=$t1example}))
+    ) | Out-Null
+    Assert-State 'idle' 'confirmation inside a fenced example does not request review'
+    Remove-Item (Join-Path $root '*.jsonl')
+
+    $pendingLabel = [regex]::Unescape('\u300C\u5F85\u786E\u8BA4\u300D')
+    $waitingForUser = [regex]::Unescape('\u7B49\u5F85\u60A8\u786E\u8BA4\u540E\u7EE7\u7EED\u3002')
+    $labelFile = Join-Path $root '01-pending-label.jsonl'
+    Write-EventFile '01-pending-label' @(
+        (Event (Ts 0) 'turn_context' ([ordered]@{turn_id='pending-label'})),
+        (Message 'pending-label' 'assistant' 'final_answer' "Fixed the false alarm caused by $pendingLabel." (Ts 1))
+    ) | Out-Null
+    Assert-State 'idle' 'mentioning the pending label does not request review'
+    Remove-Item -LiteralPath $labelFile
+    Write-EventFile '01-waiting-for-user' @(
+        (Event (Ts 0) 'turn_context' ([ordered]@{turn_id='waiting-for-user'})),
+        (Message 'waiting-for-user' 'assistant' 'final_answer' $waitingForUser (Ts 1))
+    ) | Out-Null
+    Assert-State 'action' 'explicitly waiting for confirmation still requests review'
+    Remove-Item (Join-Path $root '*.jsonl')
+
     # Reopening an old tab appends settings after the completed turn.
     Write-EventFile '01-normal' @(
         (Event (Ts -86400) 'turn_context' ([ordered]@{turn_id=$t1})),

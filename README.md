@@ -31,7 +31,7 @@
 - 按住鼠标左键拖动可调整位置。
 - 单击鼠标右键可切换是否置顶。
 - 双击悬浮窗可关闭。
-- 同一时间只允许运行一个实例；重复启动会将已有窗口移回主屏右下角并置顶，不会叠加多个窗口。
+- 同一时间只允许运行一个实例；重复启动会将已有窗口移回主屏右下角并置顶。如果旧窗口在 2 秒内无法响应，会自动重启该状态灯实例。
 - 窗口不显示在任务栏中，也没有单独的关闭按钮或鼠标悬停提示。
 
 ## 使用方法
@@ -88,6 +88,7 @@ https://chatgpt.com/backend-api/wham/rate-limit-reset-credits
 - `Install-DesktopShortcut.ps1`：创建桌面快捷方式。
 - `Test-CodexStatusWidget.ps1`：状态机和额度行为测试。
 - `Test-MultiConversationLamp.ps1`：多对话状态灯测试。
+- `Test-WidgetRecovery.ps1`：窗口恢复、卡住实例重启和单实例锁接管测试。
 
 ## 常见问题
 
@@ -101,7 +102,7 @@ https://chatgpt.com/backend-api/wham/rate-limit-reset-credits
 
 ### 双击启动后没有出现窗口
 
-检查 Windows Script Host 和 Windows PowerShell 是否被系统策略禁用。悬浮窗默认位于主屏幕工作区右下角；如果窗口被遮挡或移动到其他屏幕，再次双击桌面快捷方式即可将已有窗口移回主屏右下角并置顶。数据查询期间可能需要等待当前刷新结束。
+检查 Windows Script Host 和 Windows PowerShell 是否被系统策略禁用。悬浮窗默认位于主屏幕工作区右下角；如果窗口被遮挡、移动到其他屏幕或旧实例失去响应，再次双击桌面快捷方式即可恢复窗口。启动器会检查旧窗口的响应，必要时结束该状态灯的 PowerShell 进程并重新打开，其他程序不受影响。
 
 启动器会自动补齐子进程的 `SystemRoot` 和 `windir`，并使用系统目录下的 PowerShell 完整路径。当启动宿主遗漏这些环境变量时，旧启动器可能在执行脚本前出现 `8009001d`，或窗口组件初始化失败。此修复仅影响启动器及其子进程，不修改系统环境变量。启动失败会显示错误提示；脚本初始化异常会写入下述日志。
 

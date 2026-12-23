@@ -17,7 +17,8 @@ If Err.Number <> 0 Then
     WScript.Quit 1
 End If
 On Error GoTo 0
-If result <> 0 Then
+' TerminateProcess uses -1 when a later launch recovers a stalled widget.
+If result <> 0 And result <> -1 Then
     MsgBox "Codex Status exited with code " & result & ". See CodexStatusWidget-errors.log in " & base, vbExclamation, "Codex Status"
 End If
 WScript.Quit result
